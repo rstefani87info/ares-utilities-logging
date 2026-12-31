@@ -93,18 +93,27 @@ function getLevelPriority(level) {
 }
 
 function shouldEmit(level, options = {}) {
-  if ((!runtimeLoggingConfig.enabled && !options.force) ||
-  (options.diagnostic && !runtimeLoggingConfig.diagnostics && !options.force) || 
-  (level === "debug" && !runtimeLoggingConfig.debug && !options.force))
-    {return false;}
-  if (level === "debug") {return true;}
+  if (options.force) {
+    return true;
+  }
+  
+  if (!runtimeLoggingConfig.enabled) {
+    return false;
+  }
+  
+  if (options.diagnostic && !runtimeLoggingConfig.diagnostics) {
+    return false;
+  }
+  
+  if (level === "debug") {
+    return runtimeLoggingConfig.debug;
+  }
+
   const configuredLevel = String(
     runtimeLoggingConfig.level ?? "info",
   ).toLowerCase();
-  return (
-    getLevelPriority(level) <= getLevelPriority(configuredLevel) ||
-    options.force
-  );
+  
+  return getLevelPriority(level) <= getLevelPriority(configuredLevel);
 }
 
 function truncateString(value) {
@@ -119,11 +128,10 @@ function isSensitiveKey(key) {
   );
 }
 
-function sanitizeValue(value, seen = new WeakSet(), depth = 0) {
+function sanitizePrimitive(value) {
   if (typeof value === "string") {
     return truncateString(value);
   }
-
   if (
     typeof value === "number" ||
     typeof value === "boolean" ||
@@ -131,11 +139,13 @@ function sanitizeValue(value, seen = new WeakSet(), depth = 0) {
   ) {
     return value;
   }
-
   if (typeof value === "function") {
     return `[Function ${value.name || "anonymous"}]`;
   }
+  return undefined;
+}
 
+function sanitizeError(value) {
   if (value instanceof Error) {
     return {
       name: value.name,
@@ -143,7 +153,10 @@ function sanitizeValue(value, seen = new WeakSet(), depth = 0) {
       stack: value.stack,
     };
   }
+  return undefined;
+}
 
+function sanitizeArray(value, seen, depth) {
   if (Array.isArray(value)) {
     if (seen.has(value)) {return "[Circular]";}
     seen.add(value);
@@ -151,21 +164,37 @@ function sanitizeValue(value, seen = new WeakSet(), depth = 0) {
       .slice(0, runtimeLoggingConfig.maxArrayLength)
       .map((item) => sanitizeValue(item, seen, depth + 1));
   }
+  return undefined;
+}
 
+function sanitizeObject(value, seen, depth) {
   if (typeof value === "object") {
     if (seen.has(value)) {return "[Circular]";}
     seen.add(value);
     const sanitized = {};
-    for (const key of Object.keys(value).slice(
-      0,
-      runtimeLoggingConfig.maxObjectKeys,
-    )) {
+    const keys = Object.keys(value).slice(0, runtimeLoggingConfig.maxObjectKeys);
+    for (const key of keys) {
       sanitized[key] = isSensitiveKey(key)
         ? "[REDACTED]"
         : sanitizeValue(value[key], seen, depth + 1);
     }
     return sanitized;
   }
+  return undefined;
+}
+
+function sanitizeValue(value, seen = new WeakSet(), depth = 0) {
+  let result = sanitizePrimitive(value);
+  if (result !== undefined) {return result;}
+
+  result = sanitizeError(value);
+  if (result !== undefined) {return result;}
+
+  result = sanitizeArray(value, seen, depth);
+  if (result !== undefined) {return result;}
+
+  result = sanitizeObject(value, seen, depth);
+  if (result !== undefined) {return result;}
 
   return String(value);
 }
